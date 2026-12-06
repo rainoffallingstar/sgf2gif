@@ -21,6 +21,9 @@ import (
 )
 
 type options struct {
+	reviewJSON           string
+	reviewQuery          string
+	reviewAnalysis       string
 	inputPath            string
 	outputPath           string
 	downloadSGF          bool
@@ -72,6 +75,13 @@ func main() {
 		fatalUsage(err)
 	}
 
+	if opts.reviewJSON != "" || opts.reviewQuery != "" {
+		if err := runReview(opts, os.Stdout); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+
 	if opts.downloadSGF {
 		outputs, err := downloadSGFs(opts)
 		if err != nil {
@@ -120,6 +130,10 @@ func parseArgs() (*options, error) {
 	fs := flag.NewFlagSet(os.Args[0], flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 
+	input := fs.String("input", "", "local SGF file for review mode")
+	reviewJSON := fs.String("review-json", "", "write schema-v1 replay JSON to this file")
+	reviewQuery := fs.String("review-query", "", "write one KataGo batch request with this ID to stdout")
+	reviewAnalysis := fs.String("review-analysis", "", "import Black-perspective KataGo JSONL for this replay")
 	downloadSGF := fs.Bool("download-sgf", false, "download SGF input instead of rendering GIF output")
 	downloadLimit := fs.Int("download-limit", 20, "maximum number of games to download for batch sources such as ogs-user:NAME")
 	downloadCookieFile := fs.String("download-cookie-file", "", "path to a file containing a raw Cookie header value for authenticated downloads")
@@ -148,6 +162,31 @@ func parseArgs() (*options, error) {
 	}
 
 	args := fs.Args()
+	visited := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { visited[f.Name] = true })
+	if visited["input"] || visited["review-json"] || visited["review-query"] || visited["review-analysis"] {
+		if visited["review-json"] == visited["review-query"] || len(args) != 0 || *input == "" {
+			return nil, fmt.Errorf("review mode requires -input FILE and exactly one of -review-json OUT or -review-query ID, with no positional arguments")
+		}
+		for flag := range visited {
+			switch flag {
+			case "input", "review-json", "review-query", "review-analysis", "variation-path":
+			default:
+				return nil, fmt.Errorf("-%s cannot be used in review mode", flag)
+			}
+		}
+		if *reviewJSON == "" && strings.TrimSpace(*reviewQuery) == "" {
+			return nil, fmt.Errorf("review mode requires a nonempty output path or query ID")
+		}
+		if visited["review-analysis"] && (*reviewJSON == "" || *reviewAnalysis == "") {
+			return nil, fmt.Errorf("-review-analysis FILE requires -review-json OUT")
+		}
+		path, err := parseVariationPath(*variationPath)
+		if err != nil {
+			return nil, err
+		}
+		return &options{inputPath: *input, reviewJSON: *reviewJSON, reviewQuery: *reviewQuery, reviewAnalysis: *reviewAnalysis, variationPath: path}, nil
+	}
 	if *katagoDetectOnly {
 		if len(args) != 0 && len(args) != 2 {
 			return nil, fmt.Errorf("katago-detect-only accepts either zero positional arguments or the usual input/output pair")
@@ -187,11 +226,6 @@ func parseArgs() (*options, error) {
 	if err != nil {
 		return nil, err
 	}
-
-	visited := map[string]bool{}
-	fs.Visit(func(f *flag.Flag) {
-		visited[f.Name] = true
-	})
 
 	resolvedStrength := strings.ToLower(strings.TrimSpace(*katagoStrength))
 	if resolvedStrength != "" {
@@ -302,6 +336,9 @@ func usage() {
 	fmt.Fprintf(os.Stderr,
 		"usage: %s [options] input output\n"+
 			"\n"+
+			"offline review modes:\n"+
+			"  -review-json OUT -input FILE [-review-analysis RESPONSES.jsonl]\n"+
+			"  -review-query ID -input FILE       write one KataGo request to stdout\n\n"+
 			"core options:\n"+
 			"  --move-numbers                     draw move numbers on stones\n"+
 			"  --recent-move-numbers N           draw move numbers only for the most recent N moves\n"+
@@ -605,7 +642,7 @@ func actionsFromGame(g *sgf.GameTree, boardSize int, variationPath []int) ([]*ac
 	if err != nil {
 		return nil, err
 	}
-	if branchDepth != len(variationPath) {
+	if branchDepth < len(variationPath) {
 		return nil, fmt.Errorf("variation-path has too many entries: %v", variationPath)
 	}
 	return actions, nil

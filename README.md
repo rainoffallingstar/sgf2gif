@@ -6,6 +6,23 @@ Generate animated gifs from sgf files.
 $ go install github.com/rainoffallingstar/sgf2gif@latest
 ```
 
+## Offline review JSON
+
+```sh
+sgf2gif -review-json replay.json -input game.sgf
+sgf2gif -review-query game-42 -input game.sgf > query.jsonl
+# Send query.jsonl to your shared KataGo analysis process. Collect this ID's replies.
+sgf2gif -review-json analyzed.json -input game.sgf -review-analysis replies.jsonl
+```
+
+All three commands operate on local files without launching KataGo, downloading a model, or rendering a GIF. The query writes exactly one JSON line to stdout; diagnostics go to stderr. It includes the initial position and player, GTP moves (including `pass`), board size, SGF rules and komi, `analyzeTurns` from 0 through the last move, the `strong` visit budget (1,000), and `overrideSettings.reportAnalysisWinratesAs: "BLACK"`.
+
+The schema-v1 output has `size`, `initialBoard`, `moves`, and `positions`. Each board is an array of rows from top to bottom, with `.` for empty, `B` for Black, and `W` for White. Each move contains `color`, zero-based `point: [x,y]` from the upper left (`null` for a pass), the `board` **after** the move, and `gtp` (e.g. `D4` or `pass`). Raw replay has `positions: null`, not estimated winrates.
+
+With `-review-analysis`, `positions[0]` is the setup position and `positions[i]` is the board after move `i` (one-based). Each contains `blackWinrate` (0 to 1), `blackScoreLead` (positive favors Black), and `candidates` in engine order with `move`, `blackWinrate`, `visits`, and `pv`. Supply **Black-perspective** JSONL from the same SGF and variation: responses do not declare their reporting perspective. The importer does not flip values by turn or compute loss or grade. It accepts out-of-order finals, ignores `isDuringSearch: true` updates, and rejects missing, duplicate, or out-of-range final turns, malformed data, engine diagnostics, and mixed query IDs before writing the output.
+
+Review accepts a single Go game on a square 2..25 board. It follows the first variation unless `-variation-path` is supplied; use the same path for query and import. Leading `AB`/`AW`/`AE` setup and `PL` are supported. Handicap locations must be explicit. Setup or player changes mixed with or following moves cannot be represented by this schema. Batch queries also require alternating turns, a recognized `RU`, and explicit integer or half-integer `KM` in [-400,400]. Raw replay does not require rules or komi and uses the existing replay engine's capture, suicide and ko checks.
+
 # Usage Example
 Given the file `/tmp/foo.sgf`
 (AlphaGo vs. Lee Sedol 2016-03-15 match)

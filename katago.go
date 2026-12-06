@@ -104,16 +104,17 @@ type githubReleaseAsset struct {
 }
 
 type katagoAnalysisQuery struct {
-	ID            string     `json:"id"`
-	InitialStones [][]string `json:"initialStones,omitempty"`
-	InitialPlayer string     `json:"initialPlayer,omitempty"`
-	Rules         string     `json:"rules,omitempty"`
-	Komi          *float64   `json:"komi,omitempty"`
-	BoardXSize    int        `json:"boardXSize"`
-	BoardYSize    int        `json:"boardYSize"`
-	Moves         [][]string `json:"moves"`
-	AnalyzeTurns  []int      `json:"analyzeTurns,omitempty"`
-	MaxVisits     int        `json:"maxVisits,omitempty"`
+	ID               string            `json:"id"`
+	InitialStones    [][]string        `json:"initialStones,omitempty"`
+	InitialPlayer    string            `json:"initialPlayer,omitempty"`
+	Rules            string            `json:"rules,omitempty"`
+	Komi             *float64          `json:"komi,omitempty"`
+	BoardXSize       int               `json:"boardXSize"`
+	BoardYSize       int               `json:"boardYSize"`
+	Moves            [][]string        `json:"moves"`
+	AnalyzeTurns     []int             `json:"analyzeTurns,omitempty"`
+	OverrideSettings map[string]string `json:"overrideSettings,omitempty"`
+	MaxVisits        int               `json:"maxVisits,omitempty"`
 }
 
 type katagoAnalysisResponse struct {

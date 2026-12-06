@@ -1,0 +1,5 @@
+{"id":"fixture","turnNumber":1,"isDuringSearch":true,"rootInfo":{"winrate":0.01,"scoreLead":-9},"moveInfos":[]}
+{"id":"fixture","turnNumber":3,"isDuringSearch":false,"rootInfo":{"currentPlayer":"W","winrate":0.8,"scoreLead":2.5},"moveInfos":[]}
+{"id":"fixture","turnNumber":0,"isDuringSearch":false,"rootInfo":{"currentPlayer":"B","winrate":0.5,"scoreLead":0},"moveInfos":[{"move":"B5","winrate":0.75,"visits":998,"pv":["B5","pass"]}]}
+{"id":"fixture","turnNumber":2,"isDuringSearch":false,"rootInfo":{"currentPlayer":"B","winrate":0.7,"scoreLead":1},"moveInfos":[]}
+{"id":"fixture","turnNumber":1,"isDuringSearch":false,"rootInfo":{"currentPlayer":"W","winrate":0.25,"scoreLead":-3.5},"moveInfos":[{"move":"pass","winrate":0.2,"visits":64,"pv":["pass","E1"]}]}
