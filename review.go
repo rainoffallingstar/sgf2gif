@@ -31,6 +31,7 @@ type reviewPosition struct {
 	BlackWinrate   float64           `json:"blackWinrate"`
 	BlackScoreLead float64           `json:"blackScoreLead"`
 	Candidates     []reviewCandidate `json:"candidates"`
+	Ownership      []float64         `json:"ownership,omitempty"`
 }
 
 type reviewCandidate struct {
@@ -256,6 +257,7 @@ func reviewBatchQuery(id string, initial *boardState, moves []*action, info *gam
 		MaxVisits:        visits,
 		Moves:            make([][]string, len(moves)),
 		AnalyzeTurns:     make([]int, len(moves)+1),
+		IncludeOwnership: true,
 		OverrideSettings: map[string]string{"reportAnalysisWinratesAs": "BLACK"},
 	}
 	expectWhite := initial.toPlay == white

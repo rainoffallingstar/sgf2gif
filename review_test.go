@@ -94,7 +94,7 @@ func TestReviewBatchQuery(t *testing.T) {
 	if strings.Count(stdout, "\n") != 1 {
 		t.Fatalf("expected one JSONL request: %q", stdout)
 	}
-	checkReviewJSON(t, stdout, fmt.Sprintf(`{"id":"two words","boardXSize":5,"boardYSize":5,"rules":"japanese","komi":0.5,"initialPlayer":"B","initialStones":[["W","A5"],["B","A4"]],"moves":[["B","B5"],["W","pass"],["B","E1"]],"analyzeTurns":[0,1,2,3],"maxVisits":%d,"overrideSettings":{"reportAnalysisWinratesAs":"BLACK"}}`, visits))
+	checkReviewJSON(t, stdout, fmt.Sprintf(`{"id":"two words","boardXSize":5,"boardYSize":5,"rules":"japanese","komi":0.5,"initialPlayer":"B","initialStones":[["W","A5"],["B","A4"]],"moves":[["B","B5"],["W","pass"],["B","E1"]],"analyzeTurns":[0,1,2,3],"includeOwnership":true,"maxVisits":%d,"overrideSettings":{"reportAnalysisWinratesAs":"BLACK"}}`, visits))
 }
 
 func TestReviewZeroMovesHandicap(t *testing.T) {

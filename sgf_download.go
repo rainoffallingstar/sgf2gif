@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"math"
 	"mime"
 	"net/http"
 	"net/url"
@@ -19,6 +20,7 @@ const (
 	defaultDownloadUserAgent = "sgf2gif/1.0"
 	defaultOGSBaseURL        = "https://online-go.com"
 	defaultFoxBaseURL        = "https://www.foxwq.com"
+	defaultFoxH5BaseURL      = "https://h5.foxwq.com"
 	maxDownloadWorkers       = 4
 )
 
@@ -29,6 +31,7 @@ const (
 	remoteInputOGSGame
 	remoteInputOGSUser
 	remoteInputFoxGame
+	remoteInputFoxUser
 	remoteInputDirectSGF
 )
 
@@ -44,19 +47,79 @@ type remoteInputSpec struct {
 type sgfDownloadResult struct {
 	filename string
 	data     []byte
+	// meta carries optional metadata for a manifest (provider, ids, result).
+	meta map[string]string
 }
 
 type sgfDownloadOutput struct {
 	path string
 	data []byte
+	meta map[string]string
+}
+
+type downloadManifestEntry struct {
+	File string            `json:"file"`
+	Meta map[string]string `json:"meta,omitempty"`
+}
+
+// writeDownloadManifest records what was downloaded, in output order, so an
+// importer can reuse the fetched metadata instead of re-querying the source.
+func writeDownloadManifest(path string, outputs []sgfDownloadOutput) error {
+	entries := make([]downloadManifestEntry, 0, len(outputs))
+	for _, out := range outputs {
+		entries = append(entries, downloadManifestEntry{File: filepath.Base(out.path), Meta: out.meta})
+	}
+	body, err := json.MarshalIndent(entries, "", "  ")
+	if err != nil {
+		return err
+	}
+	return saveBytes(path, append(body, '\n'))
 }
 
 type sgfDownloadSettings struct {
-	client     *http.Client
-	cookie     string
-	limit      int
-	ogsBaseURL string
-	foxBaseURL string
+	client       *http.Client
+	cookie       string
+	limit        int
+	ogsBaseURL   string
+	foxBaseURL   string
+	foxH5BaseURL string
+}
+
+// Fox encodes rank as dan*2+1: 18 = 1 dan, 19 = 2 dan, 21 = 4 dan.
+type foxPlayerInfo struct {
+	Result   int    `json:"result"`
+	UID      int    `json:"uid"`
+	Username string `json:"username"`
+}
+
+type foxChessEntry struct {
+	ChessID      string `json:"chessid"`
+	BlackUID     int    `json:"blackuid"`
+	BlackNick    string `json:"blacknick"`
+	BlackDan     int    `json:"blackdan"`
+	WhiteUID     int    `json:"whiteuid"`
+	WhiteNick    string `json:"whitenick"`
+	WhiteDan     int    `json:"whitedan"`
+	Winner       int    `json:"winner"`
+	StartTime    string `json:"starttime"`
+	EndTime      string `json:"endtime"`
+	MoveNum      int    `json:"movenum"`
+	BoardSize    int    `json:"boardsize"`
+	Handicap     int    `json:"handicap"`
+	Professional int    `json:"professional"`
+	Title        string `json:"title"`
+}
+
+type foxChessListResponse struct {
+	Result    int             `json:"result"`
+	Uin       string          `json:"uin"`
+	ChessList []foxChessEntry `json:"chesslist"`
+}
+
+type foxChessResponse struct {
+	Result  int    `json:"result"`
+	ChessID string `json:"chessid"`
+	Chess   string `json:"chess"`
 }
 
 type ogsPlayerLookupResponse struct {
@@ -109,7 +172,7 @@ func resolveInputPathForParsing(opts *options) (string, func(), error) {
 	if !recognized {
 		return opts.inputPath, func() {}, nil
 	}
-	if spec.kind == remoteInputOGSUser {
+	if spec.kind == remoteInputOGSUser || spec.kind == remoteInputFoxUser {
 		return "", nil, fmt.Errorf("batch source %q requires --download-sgf", opts.inputPath)
 	}
 
@@ -144,11 +207,12 @@ func resolveInputPathForParsing(opts *options) (string, func(), error) {
 
 func sgfDownloadSettingsFromOptions(opts *options) sgfDownloadSettings {
 	return sgfDownloadSettings{
-		client:     http.DefaultClient,
-		cookie:     opts.downloadCookie,
-		limit:      opts.downloadLimit,
-		ogsBaseURL: defaultOGSBaseURL,
-		foxBaseURL: defaultFoxBaseURL,
+		client:       http.DefaultClient,
+		cookie:       opts.downloadCookie,
+		limit:        opts.downloadLimit,
+		ogsBaseURL:   defaultOGSBaseURL,
+		foxBaseURL:   defaultFoxBaseURL,
+		foxH5BaseURL: defaultFoxH5BaseURL,
 	}
 }
 
@@ -195,6 +259,12 @@ func parseRemoteInputSpec(input string) (remoteInputSpec, bool, error) {
 			ref = foxGamePageURL(defaultFoxBaseURL, ref)
 		}
 		return remoteInputSpec{kind: remoteInputFoxGame, raw: value, url: ref, provider: "fox"}, true, nil
+	case strings.HasPrefix(lower, "fox-user:"):
+		user := strings.TrimSpace(value[len("fox-user:"):])
+		if user == "" {
+			return remoteInputSpec{}, false, fmt.Errorf("fox-user source is missing a username or uid")
+		}
+		return remoteInputSpec{kind: remoteInputFoxUser, raw: value, user: user, provider: "fox"}, true, nil
 	}
 
 	if !looksLikeURL(value) {
@@ -235,6 +305,8 @@ func fetchRemoteSGFs(spec remoteInputSpec, settings sgfDownloadSettings) ([]sgfD
 		return []sgfDownloadResult{file}, nil
 	case remoteInputOGSUser:
 		return fetchOGSUserSGFs(spec, settings)
+	case remoteInputFoxUser:
+		return fetchFoxUserSGFs(spec, settings)
 	case remoteInputFoxGame:
 		file, err := fetchFoxGameSGF(spec, settings)
 		if err != nil {
@@ -388,29 +460,201 @@ func listOGSPlayerGameIDs(playerID, limit int, settings sgfDownloadSettings) ([]
 }
 
 func fetchFoxGameSGF(spec remoteInputSpec, settings sgfDownloadSettings) (sgfDownloadResult, error) {
-	targetURL := spec.url
-	if targetURL == "" {
-		targetURL = foxGamePageURL(settings.foxBaseURL, spec.gameID)
+	gameID := strings.TrimSpace(spec.gameID)
+	if gameID == "" && spec.url != "" {
+		gameID = foxGameIDFromURL(spec.url)
 	}
-
-	body, _, err := fetchURLBytes(settings.client, targetURL, settings.cookie)
+	if gameID == "" {
+		return sgfDownloadResult{}, fmt.Errorf("could not determine Fox game id from %q", spec.raw)
+	}
+	sgfText, err := fetchFoxChessSGF(settings, gameID)
 	if err != nil {
 		return sgfDownloadResult{}, err
-	}
-	htmlText := string(body)
-	sgfText, err := extractFoxSGF(htmlText)
-	if err != nil {
-		return sgfDownloadResult{}, err
-	}
-
-	filename := extractFoxTitle(htmlText)
-	if filename == "" {
-		filename = "fox-" + foxGameIDFromURL(targetURL)
 	}
 	return sgfDownloadResult{
-		filename: ensureSGFSuffix(sanitizeFilename(filename)),
+		filename: ensureSGFSuffix(sanitizeFilename("fox-" + gameID)),
 		data:     []byte(sgfText),
+		meta:     map[string]string{"provider": "fox", "gameId": gameID},
 	}, nil
+}
+
+func fetchFoxUserSGFs(spec remoteInputSpec, settings sgfDownloadSettings) ([]sgfDownloadResult, error) {
+	player, err := resolveFoxPlayer(spec.user, settings)
+	if err != nil {
+		return nil, err
+	}
+	entries, err := listFoxPlayerChess(player.UID, settings)
+	if err != nil {
+		return nil, err
+	}
+	if settings.limit > 0 && len(entries) > settings.limit {
+		entries = entries[:settings.limit]
+	}
+	if len(entries) == 0 {
+		return nil, nil
+	}
+
+	type downloadJob struct {
+		index int
+		chess foxChessEntry
+	}
+	type downloadResult struct {
+		index int
+		file  sgfDownloadResult
+		err   error
+	}
+
+	workerCount := minInt(len(entries), maxDownloadWorkers)
+	jobs := make(chan downloadJob, len(entries))
+	resultsCh := make(chan downloadResult, len(entries))
+	for worker := 0; worker < workerCount; worker++ {
+		go func() {
+			for job := range jobs {
+				file, err := fetchFoxGameSGF(remoteInputSpec{
+					kind:     remoteInputFoxGame,
+					gameID:   job.chess.ChessID,
+					provider: "fox",
+				}, settings)
+				if err == nil {
+					file.filename = ensureSGFSuffix(sanitizeFilename(foxGameFilename(job.chess)))
+					file.meta = foxEntryMeta(job.chess, player)
+				}
+				resultsCh <- downloadResult{index: job.index, file: file, err: err}
+			}
+		}()
+	}
+	for i, entry := range entries {
+		jobs <- downloadJob{index: i, chess: entry}
+	}
+	close(jobs)
+
+	results := make([]sgfDownloadResult, len(entries))
+	for completed := 0; completed < len(entries); completed++ {
+		result := <-resultsCh
+		fmt.Fprintf(os.Stdout, "\rDownloading Fox SGFs: %d/%d", completed+1, len(entries))
+		if result.err != nil {
+			fmt.Fprintln(os.Stdout)
+			return nil, result.err
+		}
+		results[result.index] = result.file
+	}
+	fmt.Fprintln(os.Stdout)
+	return results, nil
+}
+
+func fetchFoxChessSGF(settings sgfDownloadSettings, chessID string) (string, error) {
+	endpoint := strings.TrimRight(settings.foxH5BaseURL, "/") +
+		"/yehuDiamond/chessbook_local/YHWQFetchChess?chessid=" + url.QueryEscape(chessID)
+	body, _, err := fetchURLBytes(settings.client, endpoint, settings.cookie)
+	if err != nil {
+		return "", err
+	}
+	var resp foxChessResponse
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return "", err
+	}
+	if resp.Result != 0 || strings.TrimSpace(resp.Chess) == "" {
+		return "", fmt.Errorf("Fox chess %s did not return SGF (result %d)", chessID, resp.Result)
+	}
+	return normalizeFoxSGF(strings.TrimSpace(resp.Chess)), nil
+}
+
+var foxKomiPattern = regexp.MustCompile(`KM\[([0-9]+(?:\.[0-9]+)?)\]`)
+
+// Fox stores komi multiplied by 50 (7.5 points is KM[375]); KataGo only accepts
+// a half-integer komi, so rewrite it at the download boundary.
+func normalizeFoxSGF(sgfText string) string {
+	return foxKomiPattern.ReplaceAllStringFunc(sgfText, func(match string) string {
+		raw := foxKomiPattern.FindStringSubmatch(match)[1]
+		value, err := strconv.ParseFloat(raw, 64)
+		// Real komi is a small half-integer; a whole value >= 25 is Fox's x50 encoding.
+		if err != nil || value < 25 || value != math.Trunc(value) {
+			return match
+		}
+		komi := value / 50
+		return "KM[" + strconv.FormatFloat(komi, 'f', -1, 64) + "]"
+	})
+}
+
+func resolveFoxPlayer(user string, settings sgfDownloadSettings) (foxPlayerInfo, error) {
+	if n, err := strconv.Atoi(user); err == nil && n > 0 {
+		return foxPlayerInfo{UID: n, Username: user}, nil
+	}
+
+	endpoint := strings.TrimRight(settings.foxH5BaseURL, "/") +
+		"/getFechInfo/wxnseed/txwq_fetch_personal_info?srcuid=0&dstuid=0&dstuin=0&accounttype=0&clienttype=0&username=" +
+		url.QueryEscape(user)
+	body, _, err := fetchURLBytes(settings.client, endpoint, settings.cookie)
+	if err != nil {
+		return foxPlayerInfo{}, err
+	}
+	var info foxPlayerInfo
+	if err := json.Unmarshal(body, &info); err != nil {
+		return foxPlayerInfo{}, err
+	}
+	if info.Result != 0 || info.UID <= 0 {
+		return foxPlayerInfo{}, fmt.Errorf("could not find Fox user %q", user)
+	}
+	if info.Username == "" {
+		info.Username = user
+	}
+	return info, nil
+}
+
+func listFoxPlayerChess(uid int, settings sgfDownloadSettings) ([]foxChessEntry, error) {
+	// type=1 returns the user's own game records, newest first, one page of ~100.
+	endpoint := strings.TrimRight(settings.foxH5BaseURL, "/") +
+		"/yehuDiamond/chessbook_local/YHWQFetchChessList?type=1&uid=" + strconv.Itoa(uid)
+	body, _, err := fetchURLBytes(settings.client, endpoint, settings.cookie)
+	if err != nil {
+		return nil, err
+	}
+	var resp foxChessListResponse
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return nil, err
+	}
+	if resp.Result != 0 {
+		return nil, fmt.Errorf("Fox did not return a chess list for uid %d (result %d)", uid, resp.Result)
+	}
+	entries := make([]foxChessEntry, 0, len(resp.ChessList))
+	for _, entry := range resp.ChessList {
+		if strings.TrimSpace(entry.ChessID) == "" || entry.BoardSize <= 0 {
+			continue
+		}
+		entries = append(entries, entry)
+	}
+	return entries, nil
+}
+
+func foxGameFilename(entry foxChessEntry) string {
+	label := entry.Title
+	if strings.TrimSpace(label) == "" {
+		label = entry.BlackNick + "-vs-" + entry.WhiteNick
+	}
+	return fmt.Sprintf("%s-%s", strings.TrimSpace(label), entry.ChessID)
+}
+
+func foxEntryMeta(entry foxChessEntry, player foxPlayerInfo) map[string]string {
+	return map[string]string{
+		"provider":     "fox",
+		"gameId":       entry.ChessID,
+		"black":        entry.BlackNick,
+		"white":        entry.WhiteNick,
+		"blackId":      strconv.Itoa(entry.BlackUID),
+		"whiteId":      strconv.Itoa(entry.WhiteUID),
+		"blackDan":     strconv.Itoa(entry.BlackDan),
+		"whiteDan":     strconv.Itoa(entry.WhiteDan),
+		"winner":       strconv.Itoa(entry.Winner),
+		"startTime":    entry.StartTime,
+		"endTime":      entry.EndTime,
+		"moveNum":      strconv.Itoa(entry.MoveNum),
+		"boardSize":    strconv.Itoa(entry.BoardSize),
+		"handicap":     strconv.Itoa(entry.Handicap),
+		"professional": strconv.Itoa(entry.Professional),
+		"title":        entry.Title,
+		"playerUid":    strconv.Itoa(player.UID),
+		"playerName":   player.Username,
+	}
 }
 
 func fetchDirectSGF(targetURL string, settings sgfDownloadSettings) (sgfDownloadResult, error) {
@@ -595,6 +839,7 @@ func planDownloadOutputs(output string, results []sgfDownloadResult) ([]sgfDownl
 		return []sgfDownloadOutput{{
 			path: output,
 			data: results[0].data,
+			meta: results[0].meta,
 		}}, nil
 	}
 
@@ -610,6 +855,7 @@ func planDownloadOutputs(output string, results []sgfDownloadResult) ([]sgfDownl
 		outputs = append(outputs, sgfDownloadOutput{
 			path: filepath.Join(output, ensureSGFSuffix(result.filename)),
 			data: result.data,
+			meta: result.meta,
 		})
 	}
 	return outputs, nil

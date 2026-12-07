@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"strings"
 )
 
@@ -21,7 +22,8 @@ type reviewFinal struct {
 		Winrate   *float64 `json:"winrate"`
 		ScoreLead *float64 `json:"scoreLead"`
 	} `json:"rootInfo"`
-	Moves []struct {
+	Ownership []float64 `json:"ownership"`
+	Moves     []struct {
 		Move    string   `json:"move"`
 		Winrate *float64 `json:"winrate"`
 		Visits  *int     `json:"visits"`
@@ -86,6 +88,17 @@ func (f *reviewFinal) position(size int) (reviewPosition, error) {
 		return p, fmt.Errorf("expected rootInfo.winrate in [0,1], rootInfo.scoreLead, and moveInfos array")
 	}
 	p = reviewPosition{BlackWinrate: *f.Root.Winrate, BlackScoreLead: *f.Root.ScoreLead, Candidates: make([]reviewCandidate, len(f.Moves))}
+	if f.Ownership != nil {
+		if len(f.Ownership) != size*size {
+			return p, fmt.Errorf("ownership has %d values, want %d", len(f.Ownership), size*size)
+		}
+		for _, v := range f.Ownership {
+			if math.IsNaN(v) || v < -1 || v > 1 {
+				return p, fmt.Errorf("ownership value %v outside [-1,1]", v)
+			}
+		}
+		p.Ownership = f.Ownership
+	}
 	for i, m := range f.Moves {
 		if !validReviewWinrate(m.Winrate) || m.Visits == nil || *m.Visits < 0 || m.PV == nil {
 			return p, fmt.Errorf("moveInfos[%d]: expected winrate in [0,1], nonnegative visits, and pv array", i)

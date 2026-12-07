@@ -113,6 +113,7 @@ type katagoAnalysisQuery struct {
 	BoardYSize       int               `json:"boardYSize"`
 	Moves            [][]string        `json:"moves"`
 	AnalyzeTurns     []int             `json:"analyzeTurns,omitempty"`
+	IncludeOwnership bool              `json:"includeOwnership,omitempty"`
 	OverrideSettings map[string]string `json:"overrideSettings,omitempty"`
 	MaxVisits        int               `json:"maxVisits,omitempty"`
 }

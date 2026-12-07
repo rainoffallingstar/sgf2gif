@@ -159,34 +159,75 @@ func TestFetchOGSUserSGFsKeepsListOrderUnderConcurrentDownloads(t *testing.T) {
 
 func TestFetchFoxGameSGF(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, `
-			<html>
-			<title>测试棋谱-野狐围棋</title>
-			<div class="panel-body eidogo-player-auto modal-content" id="player-container">
-				(;GM[1]FF[4]SZ[19];B[pd];W[dd])
-			</div>
-			</html>
-		`)
+		switch r.URL.Path {
+		case "/yehuDiamond/chessbook_local/YHWQFetchChess":
+			if r.URL.Query().Get("chessid") != "2026031862241631" {
+				t.Errorf("chessid = %q", r.URL.Query().Get("chessid"))
+			}
+			fmt.Fprint(w, `{"result":0,"chessid":"2026031862241631","chess":"(;GM[1]FF[4]SZ[19]KM[375];B[pd];W[dd])"}`)
+		default:
+			http.NotFound(w, r)
+		}
 	}))
 	defer server.Close()
 
 	result, err := fetchFoxGameSGF(remoteInputSpec{
-		kind: remoteInputFoxGame,
-		url:  server.URL + "/qipu/newlist/id/2026031862241631.html",
+		kind:   remoteInputFoxGame,
+		gameID: "2026031862241631",
 	}, sgfDownloadSettings{
-		client:     server.Client(),
-		limit:      1,
-		ogsBaseURL: defaultOGSBaseURL,
-		foxBaseURL: server.URL,
+		client:       server.Client(),
+		limit:        1,
+		ogsBaseURL:   defaultOGSBaseURL,
+		foxBaseURL:   server.URL,
+		foxH5BaseURL: server.URL,
 	})
 	if err != nil {
 		t.Fatalf("fetchFoxGameSGF returned error: %v", err)
 	}
-	if result.filename != "测试棋谱.sgf" {
-		t.Fatalf("filename = %q, want %q", result.filename, "测试棋谱.sgf")
+	if result.filename != "fox-2026031862241631.sgf" {
+		t.Fatalf("filename = %q, want %q", result.filename, "fox-2026031862241631.sgf")
 	}
 	if !strings.Contains(string(result.data), ";W[dd]") {
 		t.Fatalf("unexpected SGF data: %q", string(result.data))
+	}
+	if !strings.Contains(string(result.data), "KM[7.5]") {
+		t.Fatalf("Fox komi was not normalised: %q", string(result.data))
+	}
+}
+
+func TestFetchFoxUserSGFs(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/getFechInfo/wxnseed/txwq_fetch_personal_info":
+			fmt.Fprint(w, `{"result":0,"uid":42,"username":"alice"}`)
+		case "/yehuDiamond/chessbook_local/YHWQFetchChessList":
+			if r.URL.Query().Get("type") != "1" || r.URL.Query().Get("uid") != "42" {
+				t.Errorf("unexpected list query: %s", r.URL.RawQuery)
+			}
+			fmt.Fprint(w, `{"result":0,"chesslist":[{"chessid":"9001","blackuid":42,"blacknick":"alice","blackdan":19,"whiteuid":7,"whitenick":"bob","whitedan":19,"starttime":"2026-01-02 03:04:05","boardsize":19},{"chessid":"9002","blackuid":7,"blacknick":"bob","blackdan":19,"whiteuid":42,"whitenick":"alice","whitedan":19,"starttime":"2026-01-01 03:04:05","boardsize":19}]}`)
+		case "/yehuDiamond/chessbook_local/YHWQFetchChess":
+			fmt.Fprintf(w, `{"result":0,"chessid":%q,"chess":"(;GM[1]FF[4]SZ[19];B[pd])"}`, r.URL.Query().Get("chessid"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	results, err := fetchFoxUserSGFs(remoteInputSpec{kind: remoteInputFoxUser, user: "alice"}, sgfDownloadSettings{
+		client:       server.Client(),
+		limit:        20,
+		ogsBaseURL:   defaultOGSBaseURL,
+		foxBaseURL:   server.URL,
+		foxH5BaseURL: server.URL,
+	})
+	if err != nil {
+		t.Fatalf("fetchFoxUserSGFs returned error: %v", err)
+	}
+	if len(results) != 2 {
+		t.Fatalf("got %d SGFs, want 2", len(results))
+	}
+	if results[0].filename != "alice-vs-bob-9001.sgf" || results[1].filename != "bob-vs-alice-9002.sgf" {
+		t.Fatalf("unexpected result order: %#v", results)
 	}
 }
 

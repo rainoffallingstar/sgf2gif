@@ -29,6 +29,7 @@ type options struct {
 	downloadSGF          bool
 	downloadLimit        int
 	downloadCookie       string
+	downloadManifest     string
 	showMoveNumbers      bool
 	recentMoves          int
 	variationPath        []int
@@ -92,6 +93,11 @@ func main() {
 				log.Fatal(err)
 			}
 		}
+		if opts.downloadManifest != "" {
+			if err := writeDownloadManifest(opts.downloadManifest, outputs); err != nil {
+				log.Fatal(err)
+			}
+		}
 		return
 	}
 
@@ -135,8 +141,9 @@ func parseArgs() (*options, error) {
 	reviewQuery := fs.String("review-query", "", "write one KataGo batch request with this ID to stdout")
 	reviewAnalysis := fs.String("review-analysis", "", "import Black-perspective KataGo JSONL for this replay")
 	downloadSGF := fs.Bool("download-sgf", false, "download SGF input instead of rendering GIF output")
-	downloadLimit := fs.Int("download-limit", 20, "maximum number of games to download for batch sources such as ogs-user:NAME")
+	downloadLimit := fs.Int("download-limit", 20, "maximum number of games to download for batch sources such as ogs-user:NAME or fox-user:NAME")
 	downloadCookieFile := fs.String("download-cookie-file", "", "path to a file containing a raw Cookie header value for authenticated downloads")
+	downloadManifest := fs.String("download-manifest", "", "write a JSON manifest of downloaded games (name, provider, ids, result) to this file")
 	showMoveNumbers := fs.Bool("move-numbers", false, "draw move numbers on stones")
 	recentMoves := fs.Int("recent-move-numbers", 0, "draw move numbers only for the most recent N moves")
 	variationPath := fs.String("variation-path", "", "choose SGF variation path using 1-based indices separated by commas")
@@ -282,6 +289,7 @@ func parseArgs() (*options, error) {
 		downloadSGF:          *downloadSGF,
 		downloadLimit:        *downloadLimit,
 		downloadCookie:       downloadCookie,
+		downloadManifest:     *downloadManifest,
 		showMoveNumbers:      *showMoveNumbers,
 		recentMoves:          *recentMoves,
 		variationPath:        path,
