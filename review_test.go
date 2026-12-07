@@ -97,6 +97,49 @@ func TestReviewBatchQuery(t *testing.T) {
 	checkReviewJSON(t, stdout, fmt.Sprintf(`{"id":"two words","boardXSize":5,"boardYSize":5,"rules":"japanese","komi":0.5,"initialPlayer":"B","initialStones":[["W","A5"],["B","A4"]],"moves":[["B","B5"],["W","pass"],["B","E1"]],"analyzeTurns":[0,1,2,3],"includeOwnership":true,"maxVisits":%d,"overrideSettings":{"reportAnalysisWinratesAs":"BLACK"}}`, visits))
 }
 
+func TestReviewOwnershipParsing(t *testing.T) {
+	lines := strings.Split(strings.TrimSpace(reviewFile(t, "testdata/review-responses.jsonl")), "\n")
+	withOwnership := func(values, line string) string {
+		return strings.Replace(line, `{"id":"fixture","turnNumber":0,`,
+			`{"id":"fixture","turnNumber":0,"ownership":`+values+`,`, 1)
+	}
+	analysis := func(values string) string {
+		out := make([]string, len(lines))
+		for i, line := range lines {
+			out[i] = withOwnership(values, line)
+		}
+		return strings.Join(out, "\n")
+	}
+	valid := "[" + strings.Repeat("0.5,", 24) + "0.5]"
+	out := filepath.Join(t.TempDir(), "review.json")
+	reviewCLI(t, true, "-review-json", out, "-input", reviewSGF,
+		"-review-analysis", reviewTempFile(t, "in.jsonl", analysis(valid)))
+	var doc struct {
+		Positions []map[string]any `json:"positions"`
+	}
+	if err := json.Unmarshal([]byte(reviewFile(t, out)), &doc); err != nil {
+		t.Fatal(err)
+	}
+	ownership, ok := doc.Positions[0]["ownership"].([]any)
+	if !ok || len(ownership) != 25 || ownership[0] != 0.5 {
+		t.Fatalf("ownership not carried through: %v", doc.Positions[0]["ownership"])
+	}
+
+	for name, values := range map[string]string{
+		"short": "[" + strings.Repeat("0.5,", 23) + "0.5]",
+		"wide":  "2",
+	} {
+		t.Run(name, func(t *testing.T) {
+			out := reviewTempFile(t, "out.json", "unchanged")
+			reviewCLI(t, false, "-review-json", out, "-input", reviewSGF,
+				"-review-analysis", reviewTempFile(t, "in.jsonl", analysis(values)))
+			if reviewFile(t, out) != "unchanged" {
+				t.Fatal("overwrote previous output")
+			}
+		})
+	}
+}
+
 func TestReviewZeroMovesHandicap(t *testing.T) {
 	in := reviewTempFile(t, "setup.sgf", "(;GM[1]SZ[9]RU[Chinese]KM[0]HA[2]AB[aa][ii])")
 	out := filepath.Join(t.TempDir(), "review.json")
