@@ -269,17 +269,19 @@ func TestFetchXingzhenUserSGFs(t *testing.T) {
 			t.Errorf("missing Basic auth, got %q", got)
 		}
 		switch {
-		case r.URL.Path == "/api/engine/games/user_code/68917272":
-			if r.URL.Query().Get("game_type") != "8" {
-				t.Errorf("game_type = %q", r.URL.Query().Get("game_type"))
-			}
+		case r.URL.Path == "/api/engine/games/user_code/68917272" && r.URL.Query().Get("game_type") == "8":
 			fmt.Fprint(w, `{"code":"0","msg":"","data":{"total":2,"gameMetaList":[
 				{"id":9001,"pb":"alice","pw":"bob","blackUserCode":"68917272","whiteUserCode":"7","boardSize":19,"moveNum":2,"komi":7.5,"rule":"chinese","gameResult":"B+R","gameType":"82","endTime":{"date":{"year":2026,"month":12,"day":4},"time":{"hour":18,"minute":21,"second":4}}},
 				{"id":9002,"pb":"bob","pw":"alice","blackUserCode":"7","whiteUserCode":"68917272","boardSize":19,"moveNum":2,"komi":7.5,"rule":"chinese","gameResult":"W+R","gameType":"82","endTime":{"date":{"year":2026,"month":12,"day":3},"time":{"hour":9,"minute":0,"second":0}}}]}}`)
+		case r.URL.Path == "/api/engine/games/user_code/68917272" && r.URL.Query().Get("game_type") == "0":
+			fmt.Fprint(w, `{"code":"0","msg":"","data":{"total":1,"gameMetaList":[
+				{"id":9003,"pb":"星阵","pw":"alice","blackUserCode":"66661000","whiteUserCode":"68917272","boardSize":19,"moveNum":2,"komi":7.5,"rule":"chinese","gameResult":"W+R","gameType":"02","endTime":{"date":{"year":2026,"month":12,"day":5},"time":{"hour":8,"minute":0,"second":0}}}]}}`)
 		case r.URL.Path == "/api/engine/games/shared/9001" && r.Method == http.MethodPost:
 			fmt.Fprint(w, `{"code":"0","msg":"","data":{"id":9001,"userCode":"68917272","sgf":"(;CA[utf8]SZ[19]RU[chinese]KM[7.5]PL[B];W[pd];B[dp])"}}`)
 		case r.URL.Path == "/api/engine/games/shared/9002" && r.Method == http.MethodPost:
 			fmt.Fprint(w, `{"code":"0","msg":"","data":{"id":9002,"userCode":"68917272","sgf":"(;CA[utf8]SZ[19]RU[chinese]KM[7.5]PL[B];B[pd];W[dp])"}}`)
+		case r.URL.Path == "/api/engine/games/shared/9003" && r.Method == http.MethodPost:
+			fmt.Fprint(w, `{"code":"0","msg":"","data":{"id":9003,"userCode":"68917272","sgf":"(;CA[utf8]SZ[19]RU[chinese]KM[7.5]PL[B];B[pp];W[dd])"}}`)
 		default:
 			http.NotFound(w, r)
 		}
@@ -298,16 +300,32 @@ func TestFetchXingzhenUserSGFs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("fetchXingzhenUserSGFs returned error: %v", err)
 	}
-	if len(results) != 2 {
-		t.Fatalf("got %d SGFs, want 2", len(results))
+	if len(results) != 3 {
+		t.Fatalf("got %d SGFs, want 3", len(results))
 	}
-	if results[0].filename != "alice-vs-bob-9001.sgf" || results[1].filename != "bob-vs-alice-9002.sgf" {
+	// Merged list is newest first, so the engine game sorts ahead of humans.
+	if results[0].filename != "星阵-vs-alice-9003.sgf" {
 		t.Fatalf("unexpected result order: %#v", results)
 	}
-	if !strings.Contains(string(results[0].data), ";B[pd];W[dp]") {
-		t.Fatalf("first SGF not flipped: %q", string(results[0].data))
+	if results[0].meta["engine"] != "true" || results[2].meta["engine"] != "false" {
+		t.Fatalf("engine flag not set: %#v", results[0].meta)
 	}
-	meta := results[0].meta
+	var human *sgfDownloadResult
+	for i := range results {
+		if results[i].meta["gameId"] == "9001" {
+			human = &results[i]
+		}
+	}
+	if human == nil {
+		t.Fatal("missing human game 9001")
+	}
+	if human.filename != "alice-vs-bob-9001.sgf" {
+		t.Fatalf("filename = %q", human.filename)
+	}
+	if !strings.Contains(string(human.data), ";B[pd];W[dp]") {
+		t.Fatalf("first SGF not flipped: %q", string(human.data))
+	}
+	meta := human.meta
 	if meta["provider"] != "xingzhen" || meta["gameId"] != "9001" || meta["endTime"] != "2026-12-04 18:21:04" {
 		t.Fatalf("unexpected meta: %#v", meta)
 	}

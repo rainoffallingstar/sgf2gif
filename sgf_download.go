@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -822,8 +823,9 @@ func fetchXingzhenUserSGFs(spec remoteInputSpec, settings sgfDownloadSettings) (
 	return results, nil
 }
 
-// listXingzhenUserGames returns the player's human-vs-human games, newest
-// first. `game_type=8` excludes engine games, uploaded records, and training.
+// listXingzhenUserGames returns the player's games against people and against
+// the Xingzhen engine, newest first. Uploaded records (`game_type=1`) and
+// training (`game_type=5`) stay out: they are not rated games.
 func listXingzhenUserGames(code string, limit int, settings sgfDownloadSettings) ([]xingzhenGameEntry, error) {
 	code = strings.TrimSpace(code)
 	if code == "" {
@@ -833,28 +835,38 @@ func listXingzhenUserGames(code string, limit int, settings sgfDownloadSettings)
 		return nil, fmt.Errorf("download limit must be positive")
 	}
 
-	endpoint := fmt.Sprintf("%s/api/engine/games/user_code/%s?page=0&size=%d&game_type=8",
-		strings.TrimRight(settings.xingzhenBaseURL, "/"), url.PathEscape(code), limit)
-	body, err := fetchXingzhenJSON(settings, http.MethodGet, endpoint)
-	if err != nil {
-		return nil, err
-	}
-	var resp xingzhenGameListResponse
-	if err := json.Unmarshal(body, &resp); err != nil {
-		return nil, err
-	}
-	if resp.Code != "0" {
-		return nil, fmt.Errorf("Xingzhen did not return games for %s (code %s %s)", code, resp.Code, strings.TrimSpace(resp.Msg))
-	}
-	entries := make([]xingzhenGameEntry, 0, len(resp.Data.GameMetaList))
-	for _, entry := range resp.Data.GameMetaList {
-		if entry.ID <= 0 || entry.BoardSize <= 0 {
-			continue
+	seen := map[int64]bool{}
+	entries := make([]xingzhenGameEntry, 0, limit)
+	for _, gameType := range []string{"8", "0"} {
+		endpoint := fmt.Sprintf("%s/api/engine/games/user_code/%s?page=0&size=%d&game_type=%s",
+			strings.TrimRight(settings.xingzhenBaseURL, "/"), url.PathEscape(code), limit, gameType)
+		body, err := fetchXingzhenJSON(settings, http.MethodGet, endpoint)
+		if err != nil {
+			return nil, err
 		}
-		if strings.TrimSpace(entry.BlackCode) != code && strings.TrimSpace(entry.WhiteCode) != code {
-			continue
+		var resp xingzhenGameListResponse
+		if err := json.Unmarshal(body, &resp); err != nil {
+			return nil, err
 		}
-		entries = append(entries, entry)
+		if resp.Code != "0" {
+			return nil, fmt.Errorf("Xingzhen did not return games for %s (code %s %s)", code, resp.Code, strings.TrimSpace(resp.Msg))
+		}
+		for _, entry := range resp.Data.GameMetaList {
+			if entry.ID <= 0 || entry.BoardSize <= 0 || seen[entry.ID] {
+				continue
+			}
+			if strings.TrimSpace(entry.BlackCode) != code && strings.TrimSpace(entry.WhiteCode) != code {
+				continue
+			}
+			seen[entry.ID] = true
+			entries = append(entries, entry)
+		}
+	}
+	sort.SliceStable(entries, func(i, j int) bool {
+		return entries[i].EndTime.localStamp() > entries[j].EndTime.localStamp()
+	})
+	if len(entries) > limit {
+		entries = entries[:limit]
 	}
 	return entries, nil
 }
@@ -974,25 +986,27 @@ func (t xingzhenGameTime) localStamp() string {
 
 func xingzhenEntryMeta(entry xingzhenGameEntry, playerCode string) map[string]string {
 	return map[string]string{
-		"provider":    "xingzhen",
-		"gameId":      strconv.FormatInt(entry.ID, 10),
-		"black":       entry.BlackName,
-		"white":       entry.WhiteName,
-		"blackId":     entry.BlackCode,
-		"whiteId":     entry.WhiteCode,
-		"blackLevel":  strconv.Itoa(entry.BlackLevel),
-		"whiteLevel":  strconv.Itoa(entry.WhiteLevel),
-		"result":      entry.GameResult,
-		"startTime":   entry.CreateTime.localStamp(),
-		"endTime":     entry.EndTime.localStamp(),
-		"moveNum":     strconv.Itoa(entry.MoveNum),
-		"boardSize":   strconv.Itoa(entry.BoardSize),
-		"rule":        entry.Rule,
-		"komi":        strconv.FormatFloat(entry.Komi, 'f', -1, 64),
-		"handicap":    strconv.Itoa(entry.Handicap),
-		"gameName":    entry.GameName,
-		"gameType":    entry.GameType,
-		"playerCode":  playerCode,
+		"provider":     "xingzhen",
+		"gameId":       strconv.FormatInt(entry.ID, 10),
+		"black":        entry.BlackName,
+		"white":        entry.WhiteName,
+		"blackId":      entry.BlackCode,
+		"whiteId":      entry.WhiteCode,
+		"blackLevel":   strconv.Itoa(entry.BlackLevel),
+		"whiteLevel":   strconv.Itoa(entry.WhiteLevel),
+		"result":       entry.GameResult,
+		"startTime":    entry.CreateTime.localStamp(),
+		"endTime":      entry.EndTime.localStamp(),
+		"moveNum":      strconv.Itoa(entry.MoveNum),
+		"boardSize":    strconv.Itoa(entry.BoardSize),
+		"rule":         entry.Rule,
+		"komi":         strconv.FormatFloat(entry.Komi, 'f', -1, 64),
+		"handicap":     strconv.Itoa(entry.Handicap),
+		"gameName":     entry.GameName,
+		"gameType":     entry.GameType,
+		// Human games use game type 8x; 0x marks a game against the engine.
+		"engine":       strconv.FormatBool(strings.HasPrefix(entry.GameType, "0")),
+		"playerCode":   playerCode,
 	}
 }
 

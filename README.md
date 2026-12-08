@@ -92,8 +92,9 @@ $ sgf2gif --download-sgf xingzhen:93826513 /tmp/game.sgf
 $ sgf2gif --download-sgf https://www.19x19.com/app/dark/zh/sgf/93826513 /tmp/game.sgf
 ```
 
-Xingzhen `xingzhen-user:` returns only human-vs-human records (the API's
-`game_type=8`); engine, uploaded, and training games stay out.
+Xingzhen `xingzhen-user:` returns rated games against people (`game_type=8`) and
+against the Xingzhen engine (`game_type=0`); uploaded records and training games
+stay out.
 
 If a source requires login, you can put a raw `Cookie` header value into a file and pass it with:
 
