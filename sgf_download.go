@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"html"
@@ -21,6 +22,8 @@ const (
 	defaultOGSBaseURL        = "https://online-go.com"
 	defaultFoxBaseURL        = "https://www.foxwq.com"
 	defaultFoxH5BaseURL      = "https://h5.foxwq.com"
+	defaultXingzhenBaseURL   = "https://api.19x19.com"
+	xingzhenBasicAuth        = "golaxy_web:xingzhen0730"
 	maxDownloadWorkers       = 4
 )
 
@@ -32,6 +35,8 @@ const (
 	remoteInputOGSUser
 	remoteInputFoxGame
 	remoteInputFoxUser
+	remoteInputXingzhenGame
+	remoteInputXingzhenUser
 	remoteInputDirectSGF
 )
 
@@ -77,12 +82,13 @@ func writeDownloadManifest(path string, outputs []sgfDownloadOutput) error {
 }
 
 type sgfDownloadSettings struct {
-	client       *http.Client
-	cookie       string
-	limit        int
-	ogsBaseURL   string
-	foxBaseURL   string
-	foxH5BaseURL string
+	client          *http.Client
+	cookie          string
+	limit           int
+	ogsBaseURL      string
+	foxBaseURL      string
+	foxH5BaseURL    string
+	xingzhenBaseURL string
 }
 
 // Fox encodes rank as dan*2+1: 18 = 1 dan, 19 = 2 dan, 21 = 4 dan.
@@ -122,6 +128,62 @@ type foxChessResponse struct {
 	Chess   string `json:"chess"`
 }
 
+// Xingzhen (星阵围棋, 19x19.com) encodes dates as nested year/month/day maps and
+// every identifier as a string, including a user account code that never
+// changes when the nickname does.
+type xingzhenDate struct {
+	Year   int `json:"year"`
+	Month  int `json:"month"`
+	Day    int `json:"day"`
+	Hour   int `json:"hour"`
+	Minute int `json:"minute"`
+	Second int `json:"second"`
+}
+
+type xingzhenGameTime struct {
+	Date xingzhenDate `json:"date"`
+	Time xingzhenDate `json:"time"`
+}
+
+type xingzhenGameEntry struct {
+	ID         int64            `json:"id"`
+	GameName   string           `json:"gamename"`
+	BlackName  string           `json:"pb"`
+	WhiteName  string           `json:"pw"`
+	BlackCode  string           `json:"blackUserCode"`
+	WhiteCode  string           `json:"whiteUserCode"`
+	BlackLevel int              `json:"blackLevel"`
+	WhiteLevel int              `json:"whiteLevel"`
+	MoveNum    int              `json:"moveNum"`
+	BoardSize  int              `json:"boardSize"`
+	Rule       string           `json:"rule"`
+	Komi       float64          `json:"komi"`
+	Handicap   int              `json:"handicap"`
+	GameResult string           `json:"gameResult"`
+	GameType   string           `json:"gameType"`
+	EndTime    xingzhenGameTime `json:"endTime"`
+	CreateTime xingzhenGameTime `json:"createTime"`
+}
+
+type xingzhenGameListResponse struct {
+	Code string `json:"code"`
+	Msg  string `json:"msg"`
+	Data struct {
+		Total        int                 `json:"total"`
+		GameMetaList []xingzhenGameEntry `json:"gameMetaList"`
+	} `json:"data"`
+}
+
+type xingzhenSGFResponse struct {
+	Code string `json:"code"`
+	Msg  string `json:"msg"`
+	Data struct {
+		ID       int64  `json:"id"`
+		UserCode string `json:"userCode"`
+		SGF      string `json:"sgf"`
+	} `json:"data"`
+}
+
 type ogsPlayerLookupResponse struct {
 	Count   int `json:"count"`
 	Results []struct {
@@ -142,6 +204,7 @@ var (
 	ogsAPIURLPattern  = regexp.MustCompile(`/api/v1/games/([0-9]+)(/sgf)?/?$`)
 	foxGameURLPattern = regexp.MustCompile(`/qipu/newlist/id/([^/.]+)\.html`)
 	foxTitlePattern   = regexp.MustCompile(`(?is)<title>(.*?)</title>`)
+	xingzhenGameURLPattern = regexp.MustCompile(`/sgf/([0-9]+)/?$`)
 )
 
 func downloadSGFs(opts *options) ([]sgfDownloadOutput, error) {
@@ -150,7 +213,7 @@ func downloadSGFs(opts *options) ([]sgfDownloadOutput, error) {
 		return nil, err
 	}
 	if !recognized {
-		return nil, fmt.Errorf("download-sgf requires a remote source such as ogs:GAME_ID, ogs-user:USERNAME, an OGS URL, or a Fox qipu URL")
+		return nil, fmt.Errorf("download-sgf requires a remote source such as ogs:GAME_ID, ogs-user:USERNAME, fox-user:NAME, xingzhen-user:CODE, an OGS URL, or a Fox qipu URL")
 	}
 
 	results, err := fetchRemoteSGFs(spec, sgfDownloadSettingsFromOptions(opts))
@@ -172,7 +235,7 @@ func resolveInputPathForParsing(opts *options) (string, func(), error) {
 	if !recognized {
 		return opts.inputPath, func() {}, nil
 	}
-	if spec.kind == remoteInputOGSUser || spec.kind == remoteInputFoxUser {
+	if spec.kind == remoteInputOGSUser || spec.kind == remoteInputFoxUser || spec.kind == remoteInputXingzhenUser {
 		return "", nil, fmt.Errorf("batch source %q requires --download-sgf", opts.inputPath)
 	}
 
@@ -207,12 +270,13 @@ func resolveInputPathForParsing(opts *options) (string, func(), error) {
 
 func sgfDownloadSettingsFromOptions(opts *options) sgfDownloadSettings {
 	return sgfDownloadSettings{
-		client:       http.DefaultClient,
-		cookie:       opts.downloadCookie,
-		limit:        opts.downloadLimit,
-		ogsBaseURL:   defaultOGSBaseURL,
-		foxBaseURL:   defaultFoxBaseURL,
-		foxH5BaseURL: defaultFoxH5BaseURL,
+		client:          http.DefaultClient,
+		cookie:          opts.downloadCookie,
+		limit:           opts.downloadLimit,
+		ogsBaseURL:      defaultOGSBaseURL,
+		foxBaseURL:      defaultFoxBaseURL,
+		foxH5BaseURL:    defaultFoxH5BaseURL,
+		xingzhenBaseURL: defaultXingzhenBaseURL,
 	}
 }
 
@@ -265,6 +329,18 @@ func parseRemoteInputSpec(input string) (remoteInputSpec, bool, error) {
 			return remoteInputSpec{}, false, fmt.Errorf("fox-user source is missing a username or uid")
 		}
 		return remoteInputSpec{kind: remoteInputFoxUser, raw: value, user: user, provider: "fox"}, true, nil
+	case strings.HasPrefix(lower, "xingzhen-user:"):
+		code := strings.TrimSpace(value[len("xingzhen-user:"):])
+		if code == "" {
+			return remoteInputSpec{}, false, fmt.Errorf("xingzhen-user source is missing a user code")
+		}
+		return remoteInputSpec{kind: remoteInputXingzhenUser, raw: value, user: code, provider: "xingzhen"}, true, nil
+	case strings.HasPrefix(lower, "xingzhen:"):
+		game := strings.TrimSpace(value[len("xingzhen:"):])
+		if game == "" {
+			return remoteInputSpec{}, false, fmt.Errorf("xingzhen source is missing a game id")
+		}
+		return remoteInputSpec{kind: remoteInputXingzhenGame, raw: value, gameID: game, provider: "xingzhen"}, true, nil
 	}
 
 	if !looksLikeURL(value) {
@@ -285,6 +361,10 @@ func parseRemoteInputSpec(input string) (remoteInputSpec, bool, error) {
 	case strings.Contains(host, "foxwq.com"):
 		if foxGameURLPattern.MatchString(path) {
 			return remoteInputSpec{kind: remoteInputFoxGame, raw: value, url: value, provider: "fox"}, true, nil
+		}
+	case strings.Contains(host, "19x19.com"):
+		if gameID := xingzhenGameIDFromPath(path); gameID != "" {
+			return remoteInputSpec{kind: remoteInputXingzhenGame, raw: value, url: value, gameID: gameID, provider: "xingzhen"}, true, nil
 		}
 	}
 
@@ -309,6 +389,14 @@ func fetchRemoteSGFs(spec remoteInputSpec, settings sgfDownloadSettings) ([]sgfD
 		return fetchFoxUserSGFs(spec, settings)
 	case remoteInputFoxGame:
 		file, err := fetchFoxGameSGF(spec, settings)
+		if err != nil {
+			return nil, err
+		}
+		return []sgfDownloadResult{file}, nil
+	case remoteInputXingzhenUser:
+		return fetchXingzhenUserSGFs(spec, settings)
+	case remoteInputXingzhenGame:
+		file, err := fetchXingzhenGameSGF(spec, settings)
 		if err != nil {
 			return nil, err
 		}
@@ -657,6 +745,257 @@ func foxEntryMeta(entry foxChessEntry, player foxPlayerInfo) map[string]string {
 	}
 }
 
+func fetchXingzhenGameSGF(spec remoteInputSpec, settings sgfDownloadSettings) (sgfDownloadResult, error) {
+	gameID := strings.TrimSpace(spec.gameID)
+	if gameID == "" {
+		return sgfDownloadResult{}, fmt.Errorf("could not determine Xingzhen game id from %q", spec.raw)
+	}
+	sgfText, err := fetchXingzhenSGF(settings, gameID)
+	if err != nil {
+		return sgfDownloadResult{}, err
+	}
+	return sgfDownloadResult{
+		filename: ensureSGFSuffix(sanitizeFilename("xingzhen-" + gameID)),
+		data:     []byte(sgfText),
+		meta:     map[string]string{"provider": "xingzhen", "gameId": gameID},
+	}, nil
+}
+
+func fetchXingzhenUserSGFs(spec remoteInputSpec, settings sgfDownloadSettings) ([]sgfDownloadResult, error) {
+	code := strings.TrimSpace(spec.user)
+	entries, err := listXingzhenUserGames(code, settings.limit, settings)
+	if err != nil {
+		return nil, err
+	}
+	if settings.limit > 0 && len(entries) > settings.limit {
+		entries = entries[:settings.limit]
+	}
+	if len(entries) == 0 {
+		return nil, nil
+	}
+
+	type downloadJob struct {
+		index int
+		game  xingzhenGameEntry
+	}
+	type downloadResult struct {
+		index int
+		file  sgfDownloadResult
+		err   error
+	}
+
+	workerCount := minInt(len(entries), maxDownloadWorkers)
+	jobs := make(chan downloadJob, len(entries))
+	resultsCh := make(chan downloadResult, len(entries))
+	for worker := 0; worker < workerCount; worker++ {
+		go func() {
+			for job := range jobs {
+				file, err := fetchXingzhenGameSGF(remoteInputSpec{
+					kind:     remoteInputXingzhenGame,
+					gameID:   strconv.FormatInt(job.game.ID, 10),
+					provider: "xingzhen",
+				}, settings)
+				if err == nil {
+					file.filename = ensureSGFSuffix(sanitizeFilename(xingzhenGameFilename(job.game)))
+					file.meta = xingzhenEntryMeta(job.game, code)
+				}
+				resultsCh <- downloadResult{index: job.index, file: file, err: err}
+			}
+		}()
+	}
+	for i, entry := range entries {
+		jobs <- downloadJob{index: i, game: entry}
+	}
+	close(jobs)
+
+	results := make([]sgfDownloadResult, len(entries))
+	for completed := 0; completed < len(entries); completed++ {
+		result := <-resultsCh
+		fmt.Fprintf(os.Stdout, "\rDownloading Xingzhen SGFs: %d/%d", completed+1, len(entries))
+		if result.err != nil {
+			fmt.Fprintln(os.Stdout)
+			return nil, result.err
+		}
+		results[result.index] = result.file
+	}
+	fmt.Fprintln(os.Stdout)
+	return results, nil
+}
+
+// listXingzhenUserGames returns the player's human-vs-human games, newest
+// first. `game_type=8` excludes engine games, uploaded records, and training.
+func listXingzhenUserGames(code string, limit int, settings sgfDownloadSettings) ([]xingzhenGameEntry, error) {
+	code = strings.TrimSpace(code)
+	if code == "" {
+		return nil, fmt.Errorf("xingzhen-user source is missing a user code")
+	}
+	if limit <= 0 {
+		return nil, fmt.Errorf("download limit must be positive")
+	}
+
+	endpoint := fmt.Sprintf("%s/api/engine/games/user_code/%s?page=0&size=%d&game_type=8",
+		strings.TrimRight(settings.xingzhenBaseURL, "/"), url.PathEscape(code), limit)
+	body, err := fetchXingzhenJSON(settings, http.MethodGet, endpoint)
+	if err != nil {
+		return nil, err
+	}
+	var resp xingzhenGameListResponse
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return nil, err
+	}
+	if resp.Code != "0" {
+		return nil, fmt.Errorf("Xingzhen did not return games for %s (code %s %s)", code, resp.Code, strings.TrimSpace(resp.Msg))
+	}
+	entries := make([]xingzhenGameEntry, 0, len(resp.Data.GameMetaList))
+	for _, entry := range resp.Data.GameMetaList {
+		if entry.ID <= 0 || entry.BoardSize <= 0 {
+			continue
+		}
+		if strings.TrimSpace(entry.BlackCode) != code && strings.TrimSpace(entry.WhiteCode) != code {
+			continue
+		}
+		entries = append(entries, entry)
+	}
+	return entries, nil
+}
+
+func fetchXingzhenSGF(settings sgfDownloadSettings, gameID string) (string, error) {
+	endpoint := strings.TrimRight(settings.xingzhenBaseURL, "/") +
+		"/api/engine/games/shared/" + url.PathEscape(gameID)
+	body, err := fetchXingzhenJSON(settings, http.MethodPost, endpoint)
+	if err != nil {
+		return "", err
+	}
+	var resp xingzhenSGFResponse
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return "", err
+	}
+	if resp.Code != "0" || strings.TrimSpace(resp.Data.SGF) == "" {
+		return "", fmt.Errorf("Xingzhen game %s did not return an SGF (code %s %s)", gameID, resp.Code, strings.TrimSpace(resp.Msg))
+	}
+	return normalizeXingzhenSGF(strings.TrimSpace(resp.Data.SGF)), nil
+}
+
+// fetchXingzhenJSON calls the public API, which accepts a fixed Basic
+// credential but no per-user login.
+func fetchXingzhenJSON(settings sgfDownloadSettings, method, targetURL string) ([]byte, error) {
+	client := settings.client
+	if client == nil {
+		client = http.DefaultClient
+	}
+	req, err := http.NewRequest(method, targetURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", defaultDownloadUserAgent)
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(xingzhenBasicAuth)))
+	if strings.TrimSpace(settings.cookie) != "" {
+		req.Header.Set("Cookie", settings.cookie)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return nil, fmt.Errorf("download failed for %s: %s %s", targetURL, resp.Status, strings.TrimSpace(string(body)))
+	}
+	return io.ReadAll(resp.Body)
+}
+
+var (
+	xingzhenMovePattern = regexp.MustCompile(`;([BW])\[([^\]]*)\]`)
+	xingzhenRulePattern = regexp.MustCompile(`RU\[`)
+	xingzhenPLPattern   = regexp.MustCompile(`PL\[([BW])\]`)
+	xingzhenABPattern   = regexp.MustCompile(`AB\[`)
+)
+
+// normalizeXingzhenSGF makes the exported record analyzable.
+//
+// Two defects need fixing at the download boundary:
+//  1. Older exports omit RU, which KataGo refuses; the site only offers
+//     Chinese rules, so `RU[chinese]` is exact rather than a guess.
+//  2. The export lists move colours inverted relative to the board the site
+//     shows. The root `PL[]`/`AB[]` says who moves first, so when the first
+//     move disagrees every move colour is swapped. Verified against the site's
+//     capture counts, which match only the swapped replay.
+func normalizeXingzhenSGF(sgfText string) string {
+	firstSemi := strings.Index(sgfText, ";")
+	if firstSemi < 0 {
+		return sgfText
+	}
+	rootEnd := len(sgfText)
+	if next := strings.Index(sgfText[firstSemi+1:], ";"); next >= 0 {
+		rootEnd = firstSemi + 1 + next
+	}
+	if !xingzhenRulePattern.MatchString(sgfText[:rootEnd]) {
+		sgfText = sgfText[:firstSemi+1] + "RU[chinese]" + sgfText[firstSemi+1:]
+		rootEnd += len("RU[chinese]")
+	}
+
+	root := sgfText[:rootEnd]
+	want := "B"
+	if xingzhenABPattern.MatchString(root) {
+		want = "W"
+	} else if match := xingzhenPLPattern.FindStringSubmatch(root); len(match) == 2 {
+		want = match[1]
+	}
+
+	first := xingzhenMovePattern.FindStringSubmatch(sgfText)
+	if len(first) != 3 || first[1] == want {
+		return sgfText
+	}
+	return xingzhenMovePattern.ReplaceAllStringFunc(sgfText, func(match string) string {
+		parts := xingzhenMovePattern.FindStringSubmatch(match)
+		if len(parts) != 3 {
+			return match
+		}
+		if parts[1] == "B" {
+			return ";W[" + parts[2] + "]"
+		}
+		return ";B[" + parts[2] + "]"
+	})
+}
+
+func xingzhenGameFilename(entry xingzhenGameEntry) string {
+	label := strings.TrimSpace(entry.BlackName) + "-vs-" + strings.TrimSpace(entry.WhiteName)
+	return fmt.Sprintf("%s-%d", label, entry.ID)
+}
+
+func (t xingzhenGameTime) localStamp() string {
+	if t.Date.Year == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%04d-%02d-%02d %02d:%02d:%02d",
+		t.Date.Year, t.Date.Month, t.Date.Day, t.Time.Hour, t.Time.Minute, t.Time.Second)
+}
+
+func xingzhenEntryMeta(entry xingzhenGameEntry, playerCode string) map[string]string {
+	return map[string]string{
+		"provider":    "xingzhen",
+		"gameId":      strconv.FormatInt(entry.ID, 10),
+		"black":       entry.BlackName,
+		"white":       entry.WhiteName,
+		"blackId":     entry.BlackCode,
+		"whiteId":     entry.WhiteCode,
+		"blackLevel":  strconv.Itoa(entry.BlackLevel),
+		"whiteLevel":  strconv.Itoa(entry.WhiteLevel),
+		"result":      entry.GameResult,
+		"startTime":   entry.CreateTime.localStamp(),
+		"endTime":     entry.EndTime.localStamp(),
+		"moveNum":     strconv.Itoa(entry.MoveNum),
+		"boardSize":   strconv.Itoa(entry.BoardSize),
+		"rule":        entry.Rule,
+		"komi":        strconv.FormatFloat(entry.Komi, 'f', -1, 64),
+		"handicap":    strconv.Itoa(entry.Handicap),
+		"gameName":    entry.GameName,
+		"gameType":    entry.GameType,
+		"playerCode":  playerCode,
+	}
+}
+
 func fetchDirectSGF(targetURL string, settings sgfDownloadSettings) (sgfDownloadResult, error) {
 	body, headers, err := fetchURLBytes(settings.client, targetURL, settings.cookie)
 	if err != nil {
@@ -762,6 +1101,14 @@ func foxGameIDFromURL(targetURL string) string {
 
 func foxGamePageURL(baseURL, pageID string) string {
 	return strings.TrimRight(baseURL, "/") + "/qipu/newlist/id/" + pageID + ".html"
+}
+
+func xingzhenGameIDFromPath(path string) string {
+	match := xingzhenGameURLPattern.FindStringSubmatch(path)
+	if len(match) != 2 {
+		return ""
+	}
+	return match[1]
 }
 
 func filenameFromDisposition(value string) string {

@@ -24,6 +24,9 @@ func TestParseRemoteInputSpec(t *testing.T) {
 		{input: "https://online-go.com/game/85130272", wantKind: remoteInputOGSGame, wantID: "85130272", wantOK: true},
 		{input: "https://online-go.com/api/v1/games/85130272/sgf", wantKind: remoteInputOGSGame, wantID: "85130272", wantOK: true},
 		{input: "https://www.foxwq.com/qipu/newlist/id/2026031862241631.html", wantKind: remoteInputFoxGame, wantOK: true},
+		{input: "xingzhen-user:68917272", wantKind: remoteInputXingzhenUser, wantUser: "68917272", wantOK: true},
+		{input: "xingzhen:93826513", wantKind: remoteInputXingzhenGame, wantID: "93826513", wantOK: true},
+		{input: "https://www.19x19.com/app/dark/zh/sgf/93826513", wantKind: remoteInputXingzhenGame, wantID: "93826513", wantOK: true},
 		{input: "https://example.com/game.sgf", wantKind: remoteInputDirectSGF, wantOK: true},
 		{input: "local-file.sgf", wantKind: remoteInputUnknown, wantOK: false},
 	}
@@ -228,6 +231,102 @@ func TestFetchFoxUserSGFs(t *testing.T) {
 	}
 	if results[0].filename != "alice-vs-bob-9001.sgf" || results[1].filename != "bob-vs-alice-9002.sgf" {
 		t.Fatalf("unexpected result order: %#v", results)
+	}
+}
+
+func TestNormalizeXingzhenSGF(t *testing.T) {
+	// Newer exports can already be oriented correctly and carry RU; leave them alone.
+	aligned := `(;CA[utf8]SZ[19]RU[chinese]KM[7.5]PL[B];B[pd];W[dp])`
+	if got := normalizeXingzhenSGF(aligned); got != aligned {
+		t.Fatalf("aligned SGF changed: %q", got)
+	}
+
+	// The export lists inverted colours; PL[B] means the first move must be Black.
+	inverted := `(;CA[utf8]SZ[19]RU[chinese]KM[7.5]PL[B];W[pd];B[dp];W[pp])`
+	want := `(;CA[utf8]SZ[19]RU[chinese]KM[7.5]PL[B];B[pd];W[dp];B[pp])`
+	if got := normalizeXingzhenSGF(inverted); got != want {
+		t.Fatalf("inverted SGF not flipped: %q", got)
+	}
+
+	// A missing RU is injected inside the root node, and a first Black move is kept.
+	noRules := `(;CA[utf8]SZ[19]KM[7.5];B[pd];W[dp])`
+	want = `(;RU[chinese]CA[utf8]SZ[19]KM[7.5];B[pd];W[dp])`
+	if got := normalizeXingzhenSGF(noRules); got != want {
+		t.Fatalf("missing RU not injected: %q", got)
+	}
+
+	// Handicap games start with White; AB[] marks that.
+	handicap := `(;CA[utf8]SZ[19]RU[chinese]KM[0.5]AB[dd][pd]HA[2];B[pd];W[dp])`
+	want = `(;CA[utf8]SZ[19]RU[chinese]KM[0.5]AB[dd][pd]HA[2];W[pd];B[dp])`
+	if got := normalizeXingzhenSGF(handicap); got != want {
+		t.Fatalf("handicap SGF not flipped to White first: %q", got)
+	}
+}
+
+func TestFetchXingzhenUserSGFs(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Authorization"); !strings.HasPrefix(got, "Basic ") {
+			t.Errorf("missing Basic auth, got %q", got)
+		}
+		switch {
+		case r.URL.Path == "/api/engine/games/user_code/68917272":
+			if r.URL.Query().Get("game_type") != "8" {
+				t.Errorf("game_type = %q", r.URL.Query().Get("game_type"))
+			}
+			fmt.Fprint(w, `{"code":"0","msg":"","data":{"total":2,"gameMetaList":[
+				{"id":9001,"pb":"alice","pw":"bob","blackUserCode":"68917272","whiteUserCode":"7","boardSize":19,"moveNum":2,"komi":7.5,"rule":"chinese","gameResult":"B+R","gameType":"82","endTime":{"date":{"year":2026,"month":12,"day":4},"time":{"hour":18,"minute":21,"second":4}}},
+				{"id":9002,"pb":"bob","pw":"alice","blackUserCode":"7","whiteUserCode":"68917272","boardSize":19,"moveNum":2,"komi":7.5,"rule":"chinese","gameResult":"W+R","gameType":"82","endTime":{"date":{"year":2026,"month":12,"day":3},"time":{"hour":9,"minute":0,"second":0}}}]}}`)
+		case r.URL.Path == "/api/engine/games/shared/9001" && r.Method == http.MethodPost:
+			fmt.Fprint(w, `{"code":"0","msg":"","data":{"id":9001,"userCode":"68917272","sgf":"(;CA[utf8]SZ[19]RU[chinese]KM[7.5]PL[B];W[pd];B[dp])"}}`)
+		case r.URL.Path == "/api/engine/games/shared/9002" && r.Method == http.MethodPost:
+			fmt.Fprint(w, `{"code":"0","msg":"","data":{"id":9002,"userCode":"68917272","sgf":"(;CA[utf8]SZ[19]RU[chinese]KM[7.5]PL[B];B[pd];W[dp])"}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	results, err := fetchXingzhenUserSGFs(remoteInputSpec{kind: remoteInputXingzhenUser, user: "68917272"},
+		sgfDownloadSettings{
+			client:          server.Client(),
+			limit:           20,
+			ogsBaseURL:      defaultOGSBaseURL,
+			foxBaseURL:      defaultFoxBaseURL,
+			foxH5BaseURL:    defaultFoxH5BaseURL,
+			xingzhenBaseURL: server.URL,
+		})
+	if err != nil {
+		t.Fatalf("fetchXingzhenUserSGFs returned error: %v", err)
+	}
+	if len(results) != 2 {
+		t.Fatalf("got %d SGFs, want 2", len(results))
+	}
+	if results[0].filename != "alice-vs-bob-9001.sgf" || results[1].filename != "bob-vs-alice-9002.sgf" {
+		t.Fatalf("unexpected result order: %#v", results)
+	}
+	if !strings.Contains(string(results[0].data), ";B[pd];W[dp]") {
+		t.Fatalf("first SGF not flipped: %q", string(results[0].data))
+	}
+	meta := results[0].meta
+	if meta["provider"] != "xingzhen" || meta["gameId"] != "9001" || meta["endTime"] != "2026-12-04 18:21:04" {
+		t.Fatalf("unexpected meta: %#v", meta)
+	}
+	if meta["blackId"] != "68917272" || meta["whiteId"] != "7" || meta["result"] != "B+R" {
+		t.Fatalf("unexpected meta ids: %#v", meta)
+	}
+}
+
+func TestFetchXingzhenUserSGFsRejectsFailureCode(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"code":"6001","msg":"invalid token","data":""}`)
+	}))
+	defer server.Close()
+
+	_, err := listXingzhenUserGames("68917272", 20, sgfDownloadSettings{
+		client: server.Client(), xingzhenBaseURL: server.URL,
+	})
+	if err == nil {
+		t.Fatal("expected an error for a non-zero response code")
 	}
 }
 

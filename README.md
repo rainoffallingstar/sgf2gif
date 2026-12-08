@@ -78,6 +78,23 @@ To batch-download recent OGS games for a user into a directory:
 $ sgf2gif --download-sgf --download-limit 20 ogs-user:rainoffallingstar1234 /tmp/ogs-games
 ```
 
+Fox (野狐围棋) and Xingzhen (星阵围棋, 19x19.com) batch sources work the same way.
+`fox-user:` takes a uid or nickname; `xingzhen-user:` takes the numeric user code
+from the player's profile URL (`xingzhen-user:68917272`), because a nickname can
+change. Xingzhen exports are repaired at the boundary: `RU[chinese]` is added
+when missing, and the move colours are flipped when the export disagrees with the
+root `PL[]`/`AB[]` (the site's export lists colours inverted):
+
+```
+$ sgf2gif --download-sgf --download-limit 20 fox-user:fallinstar /tmp/fox-games
+$ sgf2gif --download-sgf --download-limit 100 xingzhen-user:68917272 /tmp/xingzhen-games
+$ sgf2gif --download-sgf xingzhen:93826513 /tmp/game.sgf
+$ sgf2gif --download-sgf https://www.19x19.com/app/dark/zh/sgf/93826513 /tmp/game.sgf
+```
+
+Xingzhen `xingzhen-user:` returns only human-vs-human records (the API's
+`game_type=8`); engine, uploaded, and training games stay out.
+
 If a source requires login, you can put a raw `Cookie` header value into a file and pass it with:
 
 ```
